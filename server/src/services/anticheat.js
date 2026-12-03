@@ -1,3 +1,5 @@
+import { cleanKeys } from './keys.js';
+
 export const LIMITS = {
   MAX_NET_WPM: 220,
   WINDOW_MS: 2000,
@@ -41,12 +43,14 @@ function gapStdDev(keys) {
 }
 
 // result is the object returned by computeResult().
-export function analyse(keys, result) {
+export function analyse(rawKeys, result) {
+  const keys = cleanKeys(rawKeys);
+  const correctTimes = Array.isArray(result?.correctTimes) ? result.correctTimes : [];
   const reasons = [];
   let hard = false;
   let score = 0;
 
-  if (result.netWpm > LIMITS.MAX_NET_WPM || hasBurst(result.correctTimes ?? [])) {
+  if (result?.netWpm > LIMITS.MAX_NET_WPM || hasBurst(correctTimes)) {
     reasons.push('SPEED_CEILING');
     hard = true;
   }

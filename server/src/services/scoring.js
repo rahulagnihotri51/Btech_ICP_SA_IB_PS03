@@ -1,4 +1,5 @@
 import { initialState, applyKey } from '../../../shared/typing.js';
+import { cleanKeys } from './keys.js';
 
 // Replays the key log against the text and works out the result.
 export function computeResult(text, keys) {
@@ -6,7 +7,7 @@ export function computeResult(text, keys) {
   let timeMs = 0;
   const correctTimes = []; // when each correct key was typed (used by anticheat)
 
-  for (const { k, t } of keys) {
+  for (const { k, t } of cleanKeys(keys)) {
     const before = state.correct;
     state = applyKey(state, text, k);
     if (state.correct > before) correctTimes.push(t);
