@@ -10,6 +10,8 @@ export const LIMITS = {
   MIN_FIRST_KEY_MS: 120,
   LOW_VARIANCE_WEIGHT: 0.6,
   FIRST_KEY_WEIGHT: 0.3,
+  BLUR_WEIGHT: 0.4,
+  SEQ_GAP_WEIGHT: 0.5,
   FLAG_SCORE: 0.8,
 };
 
@@ -43,7 +45,8 @@ function gapStdDev(keys) {
 }
 
 // result is the object returned by computeResult().
-export function analyse(rawKeys, result) {
+// signals are optional facts reported from outside: { paste, blur, seqGap }.
+export function analyse(rawKeys, result, signals = {}) {
   const keys = cleanKeys(rawKeys);
   const correctTimes = Array.isArray(result?.correctTimes) ? result.correctTimes : [];
   const reasons = [];
@@ -55,7 +58,7 @@ export function analyse(rawKeys, result) {
     hard = true;
   }
 
-  if (hasPaste(keys)) {
+  if (signals?.paste || hasPaste(keys)) {
     reasons.push('PASTE');
     hard = true;
   }
@@ -68,6 +71,16 @@ export function analyse(rawKeys, result) {
   if (keys.length > 0 && keys[0].t < LIMITS.MIN_FIRST_KEY_MS) {
     reasons.push('IMPOSSIBLE_FIRST_KEY');
     score += LIMITS.FIRST_KEY_WEIGHT;
+  }
+
+  if (signals?.blur) {
+    reasons.push('BLUR');
+    score += LIMITS.BLUR_WEIGHT;
+  }
+
+  if (signals?.seqGap) {
+    reasons.push('SEQ_GAP');
+    score += LIMITS.SEQ_GAP_WEIGHT;
   }
 
   return { flagged: hard || score >= LIMITS.FLAG_SCORE, reasons, score };
