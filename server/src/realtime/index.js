@@ -1,4 +1,5 @@
 import { createRoomManager } from './roomManager.js';
+import { SAMPLE_TEXTS, pickSampleText } from './sampleTexts.js';
 
 /**
  * Registers TypeRace realtime Socket.io event handlers on the given Server instance.
@@ -12,6 +13,10 @@ export function registerRealtime(io, options = {}) {
     ...options,
     onCountdownStart(roomId, state) {
       io.to(roomId).emit('room:state', state);
+    },
+    onRaceStart(roomId, { state, raceStart }) {
+      io.to(roomId).emit('room:state', state);
+      io.to(roomId).emit('race:start', raceStart);
     },
   });
 
@@ -44,4 +49,4 @@ export function registerRealtime(io, options = {}) {
   return roomManager;
 }
 
-export { createRoomManager };
+export { createRoomManager, SAMPLE_TEXTS, pickSampleText };

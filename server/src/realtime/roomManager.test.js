@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createRoomManager, registerRealtime } from './index.js';
+import { createRoomManager, registerRealtime, SAMPLE_TEXTS } from './index.js';
 
 function createMockIo() {
   const io = new EventEmitter();
@@ -147,6 +147,89 @@ describe('Step 1: Quick race rooms (max 8, 10s wait)', () => {
 
       await new Promise((r) => setTimeout(r, 60));
       assert.equal(emitted.at(-1).payload.status, 'COUNTDOWN');
+    } finally {
+      manager.dispose();
+    }
+  });
+});
+
+describe('Step 2: 5s countdown, sample texts, and text revealed only at startAt', () => {
+  it('provides 5 non-empty sample texts', () => {
+    assert.equal(SAMPLE_TEXTS.length, 5);
+    for (const text of SAMPLE_TEXTS) {
+      assert.equal(typeof text, 'string');
+      assert.ok(text.length > 50);
+    }
+  });
+
+  it('does not include text in room:state and emits race:start only after countdown', async () => {
+    const { io, connectSocket, emitted } = createMockIo();
+    const manager = registerRealtime(io, {
+      waitMs: 25,
+      countdownMs: 40,
+      now: () => 20_000,
+      pickText: () => SAMPLE_TEXTS[2],
+    });
+
+    try {
+      const s1 = connectSocket('sock-a');
+      const s2 = connectSocket('sock-b');
+      s1.emit('room:quick', { name: 'A' });
+      s2.emit('room:quick', { name: 'B' });
+
+      // Wait for waitMs (25ms) -> COUNTDOWN starts, race:start must NOT be emitted yet
+      await new Promise((r) => setTimeout(r, 32));
+      const countdownState = emitted.find(
+        (e) => e.event === 'room:state' && e.payload.status === 'COUNTDOWN',
+      );
+      assert.ok(countdownState);
+      assert.equal('text' in countdownState.payload, false);
+      assert.equal(
+        emitted.some((e) => e.event === 'race:start'),
+        false,
+      );
+
+      // Wait past countdownMs (40ms) -> RUNNING and race:start emitted
+      await new Promise((r) => setTimeout(r, 55));
+      const startEvent = emitted.find((e) => e.event === 'race:start');
+      assert.ok(startEvent);
+      assert.deepEqual(startEvent.payload, {
+        text: SAMPLE_TEXTS[2],
+        startAt: 20_040,
+      });
+      assert.equal(
+        emitted.some((e) => e.event === 'room:state' && e.payload.status === 'RUNNING'),
+        true,
+      );
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('cancels countdown and does not emit race:start if everyone disconnects', async () => {
+    const { io, connectSocket, emitted } = createMockIo();
+    const manager = registerRealtime(io, {
+      waitMs: 20,
+      countdownMs: 40,
+      now: () => 30_000,
+    });
+
+    try {
+      const s1 = connectSocket('sock-only');
+      s1.emit('room:quick', { name: 'Solo' });
+
+      await new Promise((r) => setTimeout(r, 28));
+      assert.equal(
+        emitted.some((e) => e.event === 'room:state' && e.payload.status === 'COUNTDOWN'),
+        true,
+      );
+
+      s1.emit('disconnect');
+      await new Promise((r) => setTimeout(r, 55));
+      assert.equal(
+        emitted.some((e) => e.event === 'race:start'),
+        false,
+      );
     } finally {
       manager.dispose();
     }
