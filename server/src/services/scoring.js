@@ -4,9 +4,12 @@ import { initialState, applyKey } from '../../../shared/typing.js';
 export function computeResult(text, keys) {
   let state = initialState();
   let timeMs = 0;
+  const correctTimes = []; // when each correct key was typed (used by anticheat)
 
   for (const { k, t } of keys) {
+    const before = state.correct;
     state = applyKey(state, text, k);
+    if (state.correct > before) correctTimes.push(t);
     timeMs = t;
     if (state.pos >= text.length) break; // finishing key
   }
@@ -20,5 +23,5 @@ export function computeResult(text, keys) {
   const netWpm = minutes > 0 ? Math.max(0, grossWpm - uncorrectedErrors / minutes) : 0;
   const acc = total > 0 ? (correct / total) * 100 : 0;
 
-  return { typedChars, correct, total, uncorrectedErrors, timeMs, grossWpm, netWpm, acc };
+  return { typedChars, correct, total, uncorrectedErrors, timeMs, grossWpm, netWpm, acc, correctTimes };
 }
