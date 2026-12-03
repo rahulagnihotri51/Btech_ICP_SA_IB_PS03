@@ -1,4 +1,6 @@
 import { pickSampleText } from './sampleTexts.js';
+import { computeResult as defaultComputeResult } from '../services/scoring.js';
+import { analyse as defaultAnalyse } from '../services/anticheat.js';
 import {
   MAX_KEYS_PER_BATCH,
   DEFAULT_MAX_CLOCK_LEAD_MS,
@@ -11,6 +13,7 @@ const MAX_PLAYERS = 8;
 const WAIT_TIMEOUT_MS = 10_000;
 const COUNTDOWN_MS = 5_000;
 const PROGRESS_INTERVAL_MS = 100;
+const FINISH_TIMEOUT_MS = 120_000;
 
 /**
  * Sanitizes a player's display name for quick race rooms.
@@ -23,6 +26,10 @@ function sanitizeName(rawName) {
   return trimmed || 'Racer';
 }
 
+function roundToOneDecimal(value) {
+  return Math.round(value * 10) / 10;
+}
+
 /**
  * Creates an in-memory quick-race room manager.
  *
@@ -31,28 +38,38 @@ function sanitizeName(rawName) {
  * @param {number} [options.waitMs=10000]
  * @param {number} [options.countdownMs=5000]
  * @param {number} [options.progressIntervalMs=100]
+ * @param {number} [options.finishTimeoutMs=120000]
  * @param {number} [options.maxKeysPerBatch=60]
  * @param {number} [options.maxClockLeadMs=2000]
  * @param {() => number} [options.now]
  * @param {() => string} [options.pickText]
  * @param {{ initialState: Function, applyKey: Function }} [options.typing]
+ * @param {(text: string, keys: Array<{ k: string, t: number }>) => object} [options.computeResult]
+ * @param {(keys: Array<{ k: string, t: number }>, result: object) => object} [options.analyse]
+ * @param {(result: object) => unknown | Promise<unknown>} [options.saveResult]
  * @param {(roomId: string, state: object) => void} [options.onCountdownStart]
  * @param {(roomId: string, payload: { state: object, raceStart: { text: string, startAt: number } }) => void} [options.onRaceStart]
  * @param {(roomId: string, progress: Array<{ userId: string, pos: number, wpm: number, done: boolean }>) => void} [options.onProgress]
+ * @param {(roomId: string, payload: { state: object, results: Array<object> }) => void} [options.onRaceFinish]
  */
 export function createRoomManager(options = {}) {
   const maxPlayers = options.maxPlayers ?? MAX_PLAYERS;
   const waitMs = options.waitMs ?? WAIT_TIMEOUT_MS;
   const countdownMs = options.countdownMs ?? COUNTDOWN_MS;
   const progressIntervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
+  const finishTimeoutMs = options.finishTimeoutMs ?? FINISH_TIMEOUT_MS;
   const maxKeysPerBatch = options.maxKeysPerBatch ?? MAX_KEYS_PER_BATCH;
   const maxClockLeadMs = options.maxClockLeadMs ?? DEFAULT_MAX_CLOCK_LEAD_MS;
   const now = options.now ?? (() => Date.now());
   const pickText = options.pickText ?? pickSampleText;
   const typing = resolveTyping(options.typing);
+  const computeResult = options.computeResult ?? defaultComputeResult;
+  const analyse = options.analyse ?? defaultAnalyse;
+  const saveResult = options.saveResult ?? (async () => {});
   const onCountdownStart = options.onCountdownStart;
   const onRaceStart = options.onRaceStart;
   const onProgress = options.onProgress;
+  const onRaceFinish = options.onRaceFinish;
 
   const rooms = new Map();
   const userToRoom = new Map();
@@ -67,6 +84,7 @@ export function createRoomManager(options = {}) {
       lastKeyT: -1,
       done: false,
       finishTimeMs: null,
+      finishOrder: null,
       dirty: false,
     };
   }
@@ -101,10 +119,18 @@ export function createRoomManager(options = {}) {
     }
   }
 
+  function clearFinishTimer(room) {
+    if (room.finishTimer) {
+      clearTimeout(room.finishTimer);
+      room.finishTimer = null;
+    }
+  }
+
   function clearTimers(room) {
     clearWaitTimer(room);
     clearCountdownTimer(room);
     clearProgressTimer(room);
+    clearFinishTimer(room);
   }
 
   function flushProgress(room) {
@@ -133,6 +159,98 @@ export function createRoomManager(options = {}) {
     }
   }
 
+  async function finishRace(room) {
+    if (room.status !== 'RUNNING') return;
+
+    flushProgress(room);
+    room.status = 'FINISHED';
+    clearTimers(room);
+
+    const endedAt = now();
+    const scored = room.racers.map((racer) => {
+      const scoreResult = computeResult(room.text, racer.keys);
+      const antiCheat = analyse(racer.keys, scoreResult);
+      return {
+        racer,
+        scoreResult,
+        antiCheat,
+      };
+    });
+
+    scored.sort((a, b) => {
+      if (a.racer.done !== b.racer.done) return a.racer.done ? -1 : 1;
+      if (a.racer.done && b.racer.done) {
+        if (a.scoreResult.timeMs !== b.scoreResult.timeMs) {
+          return a.scoreResult.timeMs - b.scoreResult.timeMs;
+        }
+        if (a.racer.finishOrder !== b.racer.finishOrder) {
+          return (a.racer.finishOrder ?? 0) - (b.racer.finishOrder ?? 0);
+        }
+        return b.scoreResult.netWpm - a.scoreResult.netWpm;
+      }
+      if (a.racer.typingState.pos !== b.racer.typingState.pos) {
+        return b.racer.typingState.pos - a.racer.typingState.pos;
+      }
+      return b.scoreResult.netWpm - a.scoreResult.netWpm;
+    });
+
+    let nextPlace = 1;
+    const results = [];
+    const recordsToSave = [];
+
+    for (const { racer, scoreResult, antiCheat } of scored) {
+      const place = racer.done ? nextPlace++ : null;
+      const netWpm = roundToOneDecimal(scoreResult.netWpm);
+      const acc = roundToOneDecimal(scoreResult.acc);
+      const flagged = Boolean(antiCheat?.flagged);
+      const reasons = Array.isArray(antiCheat?.reasons) ? antiCheat.reasons : [];
+
+      results.push({
+        userId: racer.userId,
+        name: racer.name,
+        place,
+        netWpm,
+        acc,
+        timeMs: scoreResult.timeMs,
+        flagged,
+        reasons,
+      });
+
+      recordsToSave.push({
+        roomId: room.id,
+        text: room.text,
+        userId: racer.userId,
+        name: racer.name,
+        place,
+        netWpm,
+        grossWpm: roundToOneDecimal(scoreResult.grossWpm),
+        acc,
+        timeMs: scoreResult.timeMs,
+        flagged,
+        reasons,
+        done: racer.done,
+        createdAt: endedAt,
+      });
+    }
+
+    await Promise.allSettled(recordsToSave.map((record) => saveResult(record)));
+
+    if (room.racers.length > 0 && onRaceFinish) {
+      onRaceFinish(room.id, {
+        state: formatRoomState(room),
+        results,
+      });
+    }
+  }
+
+  function scheduleFinishTimer(room) {
+    if (room.finishTimer) return;
+    room.finishTimer = setTimeout(() => {
+      room.finishTimer = null;
+      void finishRace(room);
+    }, finishTimeoutMs);
+  }
+
   function scheduleProgressTimer(room) {
     clearProgressTimer(room);
     room.progressTimer = setInterval(() => {
@@ -148,12 +266,14 @@ export function createRoomManager(options = {}) {
         return;
       }
       room.status = 'RUNNING';
+      room.finishCount = 0;
       for (const racer of room.racers) {
         racer.typingState = typing.initialState();
         racer.keys = [];
         racer.lastKeyT = -1;
         racer.done = false;
         racer.finishTimeMs = null;
+        racer.finishOrder = null;
         racer.dirty = false;
       }
       scheduleProgressTimer(room);
@@ -194,9 +314,11 @@ export function createRoomManager(options = {}) {
       racers: [],
       startAt: null,
       text: null,
+      finishCount: 0,
       waitTimer: null,
       countdownTimer: null,
       progressTimer: null,
+      finishTimer: null,
     };
     rooms.set(room.id, room);
     return room;
@@ -232,6 +354,10 @@ export function createRoomManager(options = {}) {
       clearTimers(room);
       rooms.delete(roomId);
       return { roomId, state: null };
+    }
+
+    if (room.status === 'RUNNING' && room.racers.every((racer) => racer.done)) {
+      void finishRace(room);
     }
 
     return { roomId, state: formatRoomState(room) };
@@ -305,11 +431,21 @@ export function createRoomManager(options = {}) {
       if (racer.typingState.pos >= room.text.length) {
         racer.done = true;
         racer.finishTimeMs = entry.t > 0 ? entry.t : Math.max(1, elapsedMs);
+        racer.finishOrder = ++room.finishCount;
         break;
       }
     }
 
     racer.dirty = true;
+
+    if (racer.done) {
+      if (room.racers.every((entry) => entry.done)) {
+        void finishRace(room);
+      } else {
+        scheduleFinishTimer(room);
+      }
+    }
+
     return {
       accepted: true,
       pos: racer.typingState.pos,

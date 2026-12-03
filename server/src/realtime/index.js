@@ -21,6 +21,10 @@ export function registerRealtime(io, options = {}) {
     onProgress(roomId, progress) {
       io.to(roomId).emit('race:progress', progress);
     },
+    onRaceFinish(roomId, { state, results }) {
+      io.to(roomId).emit('room:state', state);
+      io.to(roomId).emit('race:result', results);
+    },
   });
 
   io.on('connection', (socket) => {
