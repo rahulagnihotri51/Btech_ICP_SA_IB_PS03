@@ -18,6 +18,9 @@ export function registerRealtime(io, options = {}) {
       io.to(roomId).emit('room:state', state);
       io.to(roomId).emit('race:start', raceStart);
     },
+    onProgress(roomId, progress) {
+      io.to(roomId).emit('race:progress', progress);
+    },
   });
 
   io.on('connection', (socket) => {
@@ -36,6 +39,10 @@ export function registerRealtime(io, options = {}) {
 
       socket.join(roomId);
       io.to(roomId).emit('room:state', state);
+    });
+
+    socket.on('race:keys', (payload) => {
+      roomManager.submitKeys(socket.id, payload);
     });
 
     socket.on('disconnect', () => {
