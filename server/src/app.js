@@ -4,15 +4,17 @@ import helmet from 'helmet';
 import mongoSanitize from 'express-mongo-sanitize';
 import { env } from './config/env.js';
 import healthRoutes from './routes/health.routes.js';
+import { createAuthRouter } from './routes/auth.routes.js';
 import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
 
 /**
  * Builds and configures the Express application.
- * Exported as a factory so tests can mount it without opening a listening port.
+ * Accepts optional dependency overrides for isolated testing.
  *
+ * @param {object} [options]
  * @returns {import('express').Express}
  */
-export function createApp() {
+export function createApp(options = {}) {
   const app = express();
 
   const allowedOrigins = env.clientUrl
@@ -36,6 +38,13 @@ export function createApp() {
   app.use(mongoSanitize());
 
   app.use('/api/v1/health', healthRoutes);
+  app.use(
+    '/api/v1/auth',
+    createAuthRouter({
+      UserModel: options.UserModel,
+      rateLimitOptions: options.authRateLimitOptions,
+    }),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler);
