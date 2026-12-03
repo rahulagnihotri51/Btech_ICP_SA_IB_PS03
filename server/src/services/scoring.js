@@ -26,3 +26,22 @@ export function computeResult(text, keys) {
 
   return { typedChars, correct, total, uncorrectedErrors, timeMs, grossWpm, netWpm, acc, correctTimes };
 }
+
+// For each expected character: how often a key was pressed there and how often it was wrong.
+export function computeKeyStats(text, keys) {
+  const stats = {};
+  let state = initialState();
+
+  for (const { k } of cleanKeys(keys)) {
+    const next = applyKey(state, text, k);
+    if (next.total > state.total) {
+      const expected = text[state.pos];
+      stats[expected] ??= { presses: 0, errors: 0 };
+      stats[expected].presses += 1;
+      if (next.correct === state.correct) stats[expected].errors += 1;
+    }
+    state = next;
+  }
+
+  return stats;
+}
