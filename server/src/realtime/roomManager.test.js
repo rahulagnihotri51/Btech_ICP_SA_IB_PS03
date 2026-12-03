@@ -354,3 +354,172 @@ describe('Step 3: Key batch validation, applyKey replay, and 10 Hz race:progress
     }
   });
 });
+
+describe('Step 4: Finish race (all done or 120s timeout), computeResult, analyse, saveResult', () => {
+  it('finishes when all racers complete, computes scores, flags cheaters, and calls saveResult', async () => {
+    let currentTime = 50_000;
+    const saved = [];
+    const { io, connectSocket, emitted } = createMockIo();
+    const manager = registerRealtime(io, {
+      waitMs: 10,
+      countdownMs: 15,
+      progressIntervalMs: 50,
+      finishTimeoutMs: 500,
+      now: () => currentTime,
+      pickText: () => 'hello world',
+      saveResult: async (record) => {
+        saved.push(record);
+      },
+    });
+
+    try {
+      const s1 = connectSocket('fast-bot');
+      const s2 = connectSocket('human-1');
+      s1.emit('room:quick', { name: 'Bot' });
+      s2.emit('room:quick', { name: 'Ankit' });
+
+      await new Promise((r) => setTimeout(r, 40));
+      currentTime = 60_000;
+
+      // fast-bot finishes 11 chars in 100ms (>220 netWpm + impossible first key -> flagged)
+      const text = 'hello world';
+      s1.emit('race:keys', {
+        keys: [...text].map((k, i) => ({ k, t: 10 + i * 9 })),
+      });
+
+      // human-1 finishes in 5500ms (~24 WPM, honest)
+      s2.emit('race:keys', {
+        keys: [...text].map((k, i) => ({ k, t: 500 + i * 500 })),
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+
+      const finishState = emitted.find(
+        (e) => e.event === 'room:state' && e.payload.status === 'FINISHED',
+      );
+      assert.ok(finishState);
+
+      const resultEvent = emitted.find((e) => e.event === 'race:result');
+      assert.ok(resultEvent);
+      assert.equal(resultEvent.payload.length, 2);
+
+      const [first, second] = resultEvent.payload;
+      assert.equal(first.userId, 'fast-bot');
+      assert.equal(first.name, 'Bot');
+      assert.equal(first.place, 1);
+      assert.equal(first.timeMs, 100);
+      assert.equal(first.flagged, true);
+      assert.ok(first.reasons.includes('SPEED_CEILING'));
+
+      assert.equal(second.userId, 'human-1');
+      assert.equal(second.name, 'Ankit');
+      assert.equal(second.place, 2);
+      assert.equal(second.timeMs, 5500);
+      assert.equal(second.acc, 100);
+      assert.equal(second.flagged, false);
+      assert.deepEqual(second.reasons, []);
+
+      assert.equal(saved.length, 2);
+      assert.equal(saved[0].userId, 'fast-bot');
+      assert.equal(saved[1].userId, 'human-1');
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('finishes after 120s timeout (configurable) when one racer finishes and another does not', async () => {
+    let currentTime = 70_000;
+    const saved = [];
+    const { io, connectSocket, emitted } = createMockIo();
+    const manager = registerRealtime(io, {
+      waitMs: 10,
+      countdownMs: 15,
+      progressIntervalMs: 50,
+      finishTimeoutMs: 40,
+      now: () => currentTime,
+      pickText: () => 'code',
+      saveResult: async (record) => {
+        saved.push(record);
+      },
+    });
+
+    try {
+      const s1 = connectSocket('finisher');
+      const s2 = connectSocket('idler');
+      s1.emit('room:quick', { name: 'Finisher' });
+      s2.emit('room:quick', { name: 'Idler' });
+
+      await new Promise((r) => setTimeout(r, 40));
+      currentTime = 80_000;
+
+      s1.emit('race:keys', {
+        keys: [
+          { k: 'c', t: 300 },
+          { k: 'o', t: 600 },
+          { k: 'd', t: 900 },
+          { k: 'e', t: 1200 },
+        ],
+      });
+      s2.emit('race:keys', { keys: [{ k: 'c', t: 400 }] });
+
+      // Not finished immediately because s2 is still typing
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(
+        emitted.some((e) => e.event === 'race:result'),
+        false,
+      );
+
+      // After finishTimeoutMs elapses, race finishes with DNF having place: null
+      await new Promise((r) => setTimeout(r, 50));
+      const resultEvent = emitted.find((e) => e.event === 'race:result');
+      assert.ok(resultEvent);
+      assert.equal(resultEvent.payload[0].userId, 'finisher');
+      assert.equal(resultEvent.payload[0].place, 1);
+      assert.equal(resultEvent.payload[1].userId, 'idler');
+      assert.equal(resultEvent.payload[1].place, null);
+      assert.equal(saved.length, 2);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('finishes immediately if the remaining unfinished racer disconnects', async () => {
+    let currentTime = 90_000;
+    const { io, connectSocket, emitted } = createMockIo();
+    const manager = registerRealtime(io, {
+      waitMs: 10,
+      countdownMs: 15,
+      finishTimeoutMs: 5_000,
+      now: () => currentTime,
+      pickText: () => 'go',
+    });
+
+    try {
+      const s1 = connectSocket('done-player');
+      const s2 = connectSocket('leaver');
+      s1.emit('room:quick', { name: 'Winner' });
+      s2.emit('room:quick', { name: 'Leaver' });
+
+      await new Promise((r) => setTimeout(r, 40));
+      currentTime = 95_000;
+
+      s1.emit('race:keys', {
+        keys: [
+          { k: 'g', t: 300 },
+          { k: 'o', t: 600 },
+        ],
+      });
+
+      s2.emit('disconnect');
+      await new Promise((r) => setTimeout(r, 20));
+
+      const resultEvent = emitted.find((e) => e.event === 'race:result');
+      assert.ok(resultEvent);
+      assert.equal(resultEvent.payload.length, 1);
+      assert.equal(resultEvent.payload[0].userId, 'done-player');
+      assert.equal(resultEvent.payload[0].place, 1);
+    } finally {
+      manager.dispose();
+    }
+  });
+});
