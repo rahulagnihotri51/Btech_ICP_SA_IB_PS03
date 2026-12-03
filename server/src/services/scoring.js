@@ -1,4 +1,5 @@
 import { initialState, applyKey } from '../../../shared/typing.js';
+import { cleanKeys } from './keys.js';
 
 // Replays the key log against the text and works out the result.
 export function computeResult(text, keys) {
@@ -6,7 +7,7 @@ export function computeResult(text, keys) {
   let timeMs = 0;
   const correctTimes = []; // when each correct key was typed (used by anticheat)
 
-  for (const { k, t } of keys) {
+  for (const { k, t } of cleanKeys(keys)) {
     const before = state.correct;
     state = applyKey(state, text, k);
     if (state.correct > before) correctTimes.push(t);
@@ -24,4 +25,23 @@ export function computeResult(text, keys) {
   const acc = total > 0 ? (correct / total) * 100 : 0;
 
   return { typedChars, correct, total, uncorrectedErrors, timeMs, grossWpm, netWpm, acc, correctTimes };
+}
+
+// For each expected character: how often a key was pressed there and how often it was wrong.
+export function computeKeyStats(text, keys) {
+  const stats = {};
+  let state = initialState();
+
+  for (const { k } of cleanKeys(keys)) {
+    const next = applyKey(state, text, k);
+    if (next.total > state.total) {
+      const expected = text[state.pos];
+      stats[expected] ??= { presses: 0, errors: 0 };
+      stats[expected].presses += 1;
+      if (next.correct === state.correct) stats[expected].errors += 1;
+    }
+    state = next;
+  }
+
+  return stats;
 }
