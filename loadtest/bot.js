@@ -1,15 +1,18 @@
 // Cheat bot: joins a race and types at a constant 400 WPM.
 // Usage: node loadtest/bot.js [serverUrl]
-// Needs the socket.io-client package.
-import { io } from 'socket.io-client';
+// Uses socket.io-client from the server folder (run npm install there first).
+import { createRequire } from 'node:module';
 
-const URL = process.argv[2] ?? process.env.SERVER_URL ?? 'http://localhost:3000';
+const require = createRequire(new URL('../server/package.json', import.meta.url));
+const { io } = require('socket.io-client');
+
+const SERVER_URL = process.argv[2] ?? process.env.SERVER_URL ?? 'http://localhost:5000';
 const WPM = 400;
 const KEY_GAP_MS = 60000 / (WPM * 5); // 5 characters = 1 word, so 30 ms
 const SEND_EVERY_MS = 200;
 const TIMEOUT_MS = 120000;
 
-const socket = io(URL);
+const socket = io(SERVER_URL);
 let timer = null;
 
 function finish(code) {
@@ -25,7 +28,7 @@ const giveUp = setTimeout(() => {
 }, TIMEOUT_MS);
 
 socket.on('connect', () => {
-  console.log('Connected to', URL);
+  console.log('Connected to', SERVER_URL);
   socket.emit('room:quick', { name: 'bot' });
 });
 
