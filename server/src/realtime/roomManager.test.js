@@ -235,3 +235,122 @@ describe('Step 2: 5s countdown, sample texts, and text revealed only at startAt'
     }
   });
 });
+
+describe('Step 3: Key batch validation, applyKey replay, and 10 Hz race:progress', () => {
+  it('validates key batch size (max 60), key names, timestamps, and race status', async () => {
+    let currentTime = 1_000;
+    const manager = createRoomManager({
+      waitMs: 10,
+      countdownMs: 15,
+      progressIntervalMs: 100,
+      now: () => currentTime,
+      pickText: () => 'hello world',
+    });
+
+    try {
+      manager.joinQuickRace('u1', 'Ankit');
+
+      // Before RUNNING, race:keys must be rejected
+      const beforeStart = manager.submitKeys('u1', { keys: [{ k: 'h', t: 10 }] });
+      assert.equal(beforeStart.accepted, false);
+      assert.equal(beforeStart.reason, 'RACE_NOT_RUNNING');
+
+      currentTime = 1_015;
+      await new Promise((r) => setTimeout(r, 45));
+      currentTime = 2_000;
+
+      // > 60 keys rejected
+      const tooMany = Array.from({ length: 61 }, (_, i) => ({ k: 'h', t: i + 1 }));
+      assert.deepEqual(manager.submitKeys('u1', { keys: tooMany }), {
+        accepted: false,
+        reason: 'INVALID_BATCH_SIZE',
+      });
+
+      // Empty batch rejected
+      assert.deepEqual(manager.submitKeys('u1', { keys: [] }), {
+        accepted: false,
+        reason: 'INVALID_BATCH_SIZE',
+      });
+
+      // Invalid key name rejected
+      assert.deepEqual(manager.submitKeys('u1', { keys: [{ k: 'Shift', t: 100 }] }), {
+        accepted: false,
+        reason: 'INVALID_KEY_NAME',
+      });
+
+      // Decreasing timestamp rejected
+      assert.equal(manager.submitKeys('u1', { keys: [{ k: 'h', t: 200 }] }).accepted, true);
+      assert.deepEqual(manager.submitKeys('u1', { keys: [{ k: 'e', t: 150 }] }), {
+        accepted: false,
+        reason: 'TIMESTAMP_OUT_OF_RANGE',
+      });
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('replays keys with applyKey (wrong key blocks until Backspace) and broadcasts 10 Hz progress', async () => {
+    let currentTime = 10_000;
+    const { io, connectSocket, emitted } = createMockIo();
+    const manager = registerRealtime(io, {
+      waitMs: 10,
+      countdownMs: 15,
+      progressIntervalMs: 100,
+      now: () => currentTime,
+      pickText: () => 'type fast',
+    });
+
+    try {
+      const s1 = connectSocket('racer-1');
+      s1.emit('room:quick', { name: 'Racer 1' });
+
+      await new Promise((r) => setTimeout(r, 45));
+      currentTime = 15_000 + 6_000; // startAt was 10015 -> elapsed ~10985ms
+
+      // 't' ok (pos=1), 'x' wrong (blocked at 1), 'y' still blocked (pos=1), Backspace clears, 'y' ok (pos=2)
+      s1.emit('race:keys', {
+        keys: [
+          { k: 't', t: 100 },
+          { k: 'x', t: 200 },
+          { k: 'y', t: 300 },
+          { k: 'Backspace', t: 400 },
+          { k: 'y', t: 500 },
+        ],
+      });
+
+      await new Promise((r) => setTimeout(r, 125));
+      const progressEvents = emitted.filter((e) => e.event === 'race:progress');
+      assert.equal(progressEvents.length, 1);
+      assert.equal(progressEvents[0].payload.length, 1);
+      assert.equal(progressEvents[0].payload[0].userId, 'racer-1');
+      assert.equal(progressEvents[0].payload[0].pos, 2);
+      assert.equal(progressEvents[0].payload[0].done, false);
+      assert.equal(typeof progressEvents[0].payload[0].wpm, 'number');
+
+      // Idle tick without new keys must not spam race:progress
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(emitted.filter((e) => e.event === 'race:progress').length, 1);
+
+      // Finish remaining 'pe fast'
+      s1.emit('race:keys', {
+        keys: [
+          { k: 'p', t: 600 },
+          { k: 'e', t: 700 },
+          { k: ' ', t: 800 },
+          { k: 'f', t: 900 },
+          { k: 'a', t: 1000 },
+          { k: 's', t: 1100 },
+          { k: 't', t: 1200 },
+        ],
+      });
+
+      await new Promise((r) => setTimeout(r, 125));
+      const finalProgress = emitted.filter((e) => e.event === 'race:progress').at(-1);
+      assert.equal(finalProgress.payload[0].pos, 9);
+      assert.equal(finalProgress.payload[0].done, true);
+      assert.ok(finalProgress.payload[0].wpm > 0);
+    } finally {
+      manager.dispose();
+    }
+  });
+});
