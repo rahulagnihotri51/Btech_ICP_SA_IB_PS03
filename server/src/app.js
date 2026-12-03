@@ -5,6 +5,7 @@ import mongoSanitize from 'express-mongo-sanitize';
 import { env } from './config/env.js';
 import healthRoutes from './routes/health.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
+import { createLeaderboardRouter } from './routes/leaderboard.routes.js';
 import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
 
 /**
@@ -43,6 +44,14 @@ export function createApp(options = {}) {
     createAuthRouter({
       UserModel: options.UserModel,
       rateLimitOptions: options.authRateLimitOptions,
+    }),
+  );
+  app.use(
+    '/api/v1/leaderboard',
+    createLeaderboardRouter({
+      ResultModel: options.ResultModel,
+      UserModel: options.UserModel,
+      now: options.now,
     }),
   );
 

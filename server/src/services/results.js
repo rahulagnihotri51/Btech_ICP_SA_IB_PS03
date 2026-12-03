@@ -202,4 +202,200 @@ export async function saveResult(rawInput, { ResultModel = Result, UserModel = U
   };
 }
 
-export default { saveResult, recalculateUserStats, normalizeMode };
+export const MIN_LEADERBOARD_RACES = 10;
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+/**
+ * Returns the UTC Date corresponding to 00:00:00.000 IST for the given reference time.
+ *
+ * @param {Date|number} [nowInput]
+ * @returns {Date}
+ */
+export function getIstDayStart(nowInput = new Date()) {
+  const nowMs = nowInput instanceof Date ? nowInput.getTime() : Number(nowInput);
+  const istMs = nowMs + IST_OFFSET_MS;
+  const istDate = new Date(istMs);
+  const istMidnightMs = Date.UTC(
+    istDate.getUTCFullYear(),
+    istDate.getUTCMonth(),
+    istDate.getUTCDate(),
+    0,
+    0,
+    0,
+    0,
+  );
+  return new Date(istMidnightMs - IST_OFFSET_MS);
+}
+
+/**
+ * Returns the lower bound Date for the requested leaderboard period.
+ *
+ * @param {'daily'|'weekly'|'all-time'} period
+ * @param {Date|number} [nowInput]
+ * @returns {Date|null}
+ */
+export function getLeaderboardCutoff(period, nowInput = new Date()) {
+  if (period === 'all-time') return null;
+  const todayIst = getIstDayStart(nowInput);
+  if (period === 'daily') return todayIst;
+  return new Date(todayIst.getTime() - 6 * 24 * 60 * 60 * 1000);
+}
+
+function compareRankEntries(a, b) {
+  if (b.bestNetWpm !== a.bestNetWpm) return b.bestNetWpm - a.bestNetWpm;
+  if (b.acc !== a.acc) return b.acc - a.acc;
+  if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+  return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+}
+
+/**
+ * Builds the ranked leaderboard excluding flagged, practice, DNF, banned, admin, and <10 lifetime race accounts.
+ *
+ * @param {{ period?: 'daily'|'weekly'|'all-time', mode?: string, page?: number, limit?: number }} query
+ * @param {{ ResultModel?: typeof Result, UserModel?: typeof User, currentUser?: object|null, now?: Date|number }} [deps]
+ */
+export async function getLeaderboard(
+  { period = 'daily', mode = 'all', page = 1, limit = 20 } = {},
+  { ResultModel = Result, UserModel = User, currentUser = null, now = new Date() } = {},
+) {
+  const normalizedMode = mode === 'all' ? 'all' : normalizeMode(mode) || 'all';
+  const cutoff = getLeaderboardCutoff(period, now);
+
+  const lifetimeQuery = ResultModel.find({
+    flagged: false,
+    isPractice: false,
+    dnf: false,
+  });
+  const allUnflagged =
+    typeof lifetimeQuery?.lean === 'function' ? await lifetimeQuery.lean() : await lifetimeQuery;
+
+  const lifetimeCountByUser = new Map();
+  for (const row of allUnflagged) {
+    const uid = String(row.userId);
+    lifetimeCountByUser.set(uid, (lifetimeCountByUser.get(uid) || 0) + 1);
+  }
+
+  const periodBestByUser = new Map();
+  for (const row of allUnflagged) {
+    if (normalizedMode !== 'all' && row.mode !== normalizedMode) continue;
+    const rowTime = new Date(row.createdAt).getTime();
+    if (cutoff && rowTime < cutoff.getTime()) continue;
+
+    const uid = String(row.userId);
+    const currentBest = periodBestByUser.get(uid);
+    const candidate = {
+      userId: uid,
+      username: row.name,
+      mode: row.mode,
+      bestNetWpm: row.netWpm,
+      grossWpm: row.grossWpm ?? row.netWpm,
+      acc: row.acc,
+      timeMs: row.timeMs,
+      raceId: row.raceId,
+      createdAt: row.createdAt,
+      periodRaces: 1,
+    };
+
+    if (!currentBest) {
+      periodBestByUser.set(uid, candidate);
+    } else {
+      const nextCount = currentBest.periodRaces + 1;
+      if (compareRankEntries(candidate, currentBest) < 0) {
+        periodBestByUser.set(uid, { ...candidate, periodRaces: nextCount });
+      } else {
+        currentBest.periodRaces = nextCount;
+      }
+    }
+  }
+
+  const candidateUserIds = Array.from(periodBestByUser.keys());
+  const userLookup = new Map();
+  if (candidateUserIds.length > 0 && UserModel && typeof UserModel.find === 'function') {
+    const userQuery = UserModel.find({ _id: { $in: candidateUserIds } });
+    const users =
+      typeof userQuery?.lean === 'function' ? await userQuery.lean() : await userQuery;
+    for (const u of users) {
+      userLookup.set(String(u._id || u.id), u);
+    }
+  }
+
+  const ranked = [];
+  for (const [uid, entry] of periodBestByUser.entries()) {
+    const totalUnflaggedRaces = lifetimeCountByUser.get(uid) || 0;
+    if (totalUnflaggedRaces < MIN_LEADERBOARD_RACES) continue;
+
+    const userRecord = userLookup.get(uid);
+    if (userRecord?.isBanned) continue;
+    if (userRecord?.role === 'ADMIN') continue;
+
+    ranked.push({
+      ...entry,
+      username: userRecord?.username || entry.username,
+      totalUnflaggedRaces,
+    });
+  }
+
+  ranked.sort(compareRankEntries);
+
+  const rankedWithPlace = ranked.map((entry, index) => ({
+    rank: index + 1,
+    userId: entry.userId,
+    username: entry.username,
+    mode: entry.mode,
+    bestNetWpm: entry.bestNetWpm,
+    grossWpm: entry.grossWpm,
+    acc: entry.acc,
+    timeMs: entry.timeMs,
+    periodRaces: entry.periodRaces,
+    totalUnflaggedRaces: entry.totalUnflaggedRaces,
+    achievedAt: entry.createdAt,
+  }));
+
+  const total = rankedWithPlace.length;
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+  const start = (page - 1) * limit;
+  const items = rankedWithPlace.slice(start, start + limit);
+
+  let yourRank = null;
+  if (currentUser && currentUser.role === 'RACER') {
+    const uid = String(currentUser.id);
+    const totalUnflaggedRaces = lifetimeCountByUser.get(uid) || 0;
+    const found = rankedWithPlace.find((r) => r.userId === uid);
+    if (found) {
+      yourRank = {
+        ...found,
+        qualified: true,
+        racesNeeded: 0,
+        minRacesRequired: MIN_LEADERBOARD_RACES,
+      };
+    } else {
+      const periodEntry = periodBestByUser.get(uid);
+      yourRank = {
+        rank: null,
+        userId: uid,
+        username: currentUser.username,
+        mode: normalizedMode,
+        bestNetWpm: periodEntry?.bestNetWpm ?? null,
+        acc: periodEntry?.acc ?? null,
+        totalUnflaggedRaces,
+        qualified: totalUnflaggedRaces >= MIN_LEADERBOARD_RACES,
+        racesNeeded: Math.max(0, MIN_LEADERBOARD_RACES - totalUnflaggedRaces),
+        minRacesRequired: MIN_LEADERBOARD_RACES,
+      };
+    }
+  }
+
+  return {
+    items,
+    page,
+    limit,
+    total,
+    totalPages,
+    period,
+    mode: normalizedMode,
+    minRacesRequired: MIN_LEADERBOARD_RACES,
+    yourRank,
+  };
+}
+
+export default { saveResult, recalculateUserStats, normalizeMode, getLeaderboard, getIstDayStart };
