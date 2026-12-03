@@ -133,11 +133,11 @@ export default function App() {
 
   return (
     <main>
-      <h1>TypeRace</h1>
+      <h1>Type<span>Race</span></h1>
       {error && <p className="error">{error}</p>}
 
       {(phase === 'home' || phase === 'results') && (
-        <form onSubmit={quickRace}>
+        <form className="card join" onSubmit={quickRace}>
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -149,20 +149,25 @@ export default function App() {
         </form>
       )}
 
-      {phase === 'waiting' && <p>Waiting for players (up to 10 seconds)...</p>}
-      {phase === 'countdown' && <p className="count">Starting in {secondsLeft}</p>}
-
       {(phase === 'waiting' || phase === 'countdown') && (
-        <ul>
-          {racers.map((r) => (
-            <li key={r.userId}>{r.name}{r.userId === myId && ' (you)'}</li>
-          ))}
-        </ul>
+        <section className="card lobby">
+          {phase === 'waiting' && <p>Waiting for players (up to 10 seconds)...</p>}
+          {phase === 'countdown' && (
+            <p className="count" role="timer">
+              Starting in <strong>{secondsLeft}</strong>
+            </p>
+          )}
+          <ul>
+            {racers.map((r) => (
+              <li key={r.userId}>{r.name}{r.userId === myId && ' (you)'}</li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {phase === 'racing' && (
         <>
-          <p className="text">
+          <p className="card text">
             {[...text].map((char, i) => {
               let style = '';
               if (i < typing.pos) style = 'done';
@@ -170,40 +175,42 @@ export default function App() {
               return <span key={i} className={style}>{char}</span>;
             })}
           </p>
-          <p>
+          <p className={typing.hasError ? 'status error' : 'status'}>
             {finished
               ? 'Finished! Waiting for the other racers...'
               : typing.hasError
                 ? 'Wrong key. Press Backspace.'
                 : 'Start typing.'}
           </p>
-          {racers.map((r) => {
-            const p = progress[r.userId];
-            return (
-              <div key={r.userId} className="racer">
-                <span>{r.name}{r.userId === myId && ' (you)'}</span>
-                <progress value={p?.pos ?? 0} max={text.length} />
-                <span>{p?.wpm ?? 0} WPM</span>
-              </div>
-            );
-          })}
+          <section className="card">
+            {racers.map((r) => {
+              const p = progress[r.userId];
+              return (
+                <div key={r.userId} className="racer">
+                  <span className="racer-name">{r.name}{r.userId === myId && ' (you)'}</span>
+                  <progress value={p?.pos ?? 0} max={text.length} />
+                  <span className="wpm">{p?.wpm ?? 0} WPM</span>
+                </div>
+              );
+            })}
+          </section>
         </>
       )}
 
       {phase === 'results' && (
-        <table>
+        <table className="card results">
           <thead>
             <tr><th>Place</th><th>Name</th><th>Net WPM</th><th>Accuracy</th><th>Time</th><th>Status</th></tr>
           </thead>
           <tbody>
             {results.map((r) => (
               <tr key={r.userId}>
-                <td>{r.place ?? 'DNF'}</td>
-                <td>{r.name}{r.userId === myId && ' (you)'}</td>
-                <td>{r.netWpm}</td>
-                <td>{r.acc}%</td>
-                <td>{(r.timeMs / 1000).toFixed(1)} s</td>
-                <td>{r.flagged ? <span className="badge" title={r.reasons.join(', ')}>Flagged: {r.reasons.join(', ')}</span> : 'OK'}</td>
+                <td data-label="Place">{r.place ?? 'DNF'}</td>
+                <td data-label="Name">{r.name}{r.userId === myId && ' (you)'}</td>
+                <td data-label="Net WPM">{r.netWpm}</td>
+                <td data-label="Accuracy">{r.acc}%</td>
+                <td data-label="Time">{(r.timeMs / 1000).toFixed(1)} s</td>
+                <td data-label="Status">{r.flagged ? <span className="badge" title={r.reasons.join(', ')}>Flagged: {r.reasons.join(', ')}</span> : 'OK'}</td>
               </tr>
             ))}
           </tbody>
