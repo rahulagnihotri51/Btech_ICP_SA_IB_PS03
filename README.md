@@ -8,7 +8,7 @@
 
 | Member | Name | Role | Reviews PRs Of |
 |---|---|---|---|
-| **M1** | **Ankit Saraswat** | Realtime lead | M2 (Rahul Agnihotri) |
+| **M1** | **Ankit Saraswat** | Team Leader & Realtime lead | M2 (Rahul Agnihotri) |
 | **M2** | **Rahul Agnihotri** | Scoring & anti-cheat | M1 (Ankit Saraswat) |
 | **M3** | **Priyanshi Goyal** | Frontend lead | M4 (Ankush) |
 | **M4** | **Ankush** | Full-stack | M3 (Priyanshi Goyal) |
